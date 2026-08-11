@@ -135,9 +135,14 @@ a{color:inherit;}
   border-radius:12px;font-family:'Oswald';font-size:15px;font-weight:500;letter-spacing:.6px;text-transform:uppercase;padding:14px;cursor:pointer;}
 @media (prefers-reduced-motion:reduce){.modal,.modal-wrap{animation:none;}}
 
-.ex-del{margin-left:auto;background:none;border:none;color:var(--mut);font-size:20px;line-height:1;
+.ex-edit{margin-left:auto;background:none;border:none;color:var(--mut);font-size:15px;line-height:1;
+  padding:3px 5px;cursor:pointer;border-radius:6px;flex-shrink:0;}
+.ex-edit:active{background:var(--surf2);color:var(--ink);}
+.ex-del{background:none;border:none;color:var(--mut);font-size:20px;line-height:1;
   padding:2px 4px;cursor:pointer;border-radius:6px;flex-shrink:0;}
 .ex-del:active{background:var(--surf2);color:var(--ink);}
+.chk{display:flex;align-items:center;gap:9px;font-size:13px;color:var(--ink2);margin:2px 2px 14px;cursor:pointer;line-height:1.35;}
+.chk input{width:18px;height:18px;flex-shrink:0;accent-color:var(--ink);}
 .add-ex{width:100%;margin-top:12px;background:transparent;border:1.5px dashed var(--line);color:var(--ink2);
   border-radius:12px;font-family:'Oswald';font-size:15px;font-weight:500;letter-spacing:.5px;padding:14px;cursor:pointer;}
 .add-ex:active{background:var(--surf);border-color:var(--taupe);}
@@ -322,8 +327,8 @@ function trainView(){
     var r=recFor(ex.id,order);
     h+='<section class="card"><div class="card-top"><div class="ex-no">'+(idx+1)+'</div><div class="ex-head">'+
        '<a class="ex-link" href="'+ex.video+'" target="_blank" rel="noopener noreferrer"><h3>'+esc(ex.name)+'</h3><span class="play">▷</span></a>'+
-       '<div class="ex-meta"><span>'+ex.target+' повт.</span><span class="dot">·</span><span>диапазон '+ex.min+'–'+ex.max+'</span><span class="dot">·</span><span>шаг +'+fmt(ex.step)+' кг</span></div>'+
-       '</div><button class="ex-del" data-del="'+ex.id+'" title="Удалить упражнение">×</button></div>';
+       '<div class="ex-meta"><span>'+ex.min+'–'+ex.max+' повт.</span><span class="dot">·</span><span>шаг +'+fmt(ex.step)+' кг</span></div>'+
+       '</div><button class="ex-edit" data-edit="'+ex.id+'" title="Изменить упражнение">✎</button><button class="ex-del" data-del="'+ex.id+'" title="Удалить упражнение">×</button></div>';
     if(r){ h+='<div class="rec '+(r.up?"rec-up":"rec-down")+'"><span class="rec-lbl">'+(r.up?"Повысить до":"Снизить до")+'</span>'+
              '<span class="rec-val">'+fmt(r.weight)+' <i>кг</i></span><span class="rec-arrow">'+(r.up?'↑':'↓')+'</span></div>'; }
     h+='<div class="grid-head"><span>Подход</span><span>Вес, кг</span><span>Повт.</span></div>';
@@ -331,7 +336,7 @@ function trainView(){
     rows.forEach(function(s,i){
       h+='<div class="set-row"><span class="set-i">'+(i+1)+'</span>'+
          '<input inputmode="decimal" data-ex="'+ex.id+'" data-i="'+i+'" data-f="w" value="'+esc(s.w)+'" placeholder="'+(r?fmt(r.weight):"—")+'">'+
-         '<input inputmode="numeric" data-ex="'+ex.id+'" data-i="'+i+'" data-f="r" value="'+esc(s.r)+'" placeholder="'+ex.target+'"></div>';
+         '<input inputmode="numeric" data-ex="'+ex.id+'" data-i="'+i+'" data-f="r" value="'+esc(s.r)+'" placeholder="'+ex.max+'"></div>';
     });
     h+='<div class="set-ctrls">'+
        '<button class="set-btn" data-setminus="'+ex.id+'"'+(rows.length<=1?' disabled':'')+'>− подход</button>'+
@@ -410,7 +415,8 @@ function bindTrain(){
     }
   };
   document.querySelectorAll("[data-del]").forEach(function(b){ b.onclick=function(){ delExercise(parseInt(b.getAttribute("data-del"),10)); }; });
-  var ad=document.getElementById("addEx"); if(ad) ad.onclick=addExerciseModal;
+  var ad=document.getElementById("addEx"); if(ad) ad.onclick=function(){ exerciseModal(null); };
+  document.querySelectorAll("[data-edit]").forEach(function(b){ b.onclick=function(){ exerciseModal(parseInt(b.getAttribute("data-edit"),10)); }; });
   document.getElementById("reset").onclick=function(){
     if(confirm("Удалить все записанные тренировки без возможности восстановления?")){
       DB.keys("gym:session:").forEach(function(k){DB.del(k);});
@@ -426,17 +432,21 @@ function delExercise(id){
   if(draft[id]) delete draft[id];
   saveDraft(); render();
 }
-function addExerciseModal(){
+function exerciseModal(exId){
+  var editing=(exId!=null), ex=editing?exById(exId):null;
+  var nm=ex?ex.name:"", mn=ex?ex.min:8, mx=ex?ex.max:12, st=ex?ex.step:2.5, vid=ex?(ex.video||""):"";
   var h='<div class="modal-wrap" id="aw"><div class="modal" id="ac">'+
-    '<div class="modal-head"><h2>Новое упражнение</h2></div>'+
-    '<p class="modal-sub">Добавится в тренировку: '+DAYS[day]+'</p>'+
-    '<div class="field"><label>Название</label><input id="axName" placeholder="Например: Жим ногами"></div>'+
+    '<div class="modal-head"><h2>'+(editing?"Изменить упражнение":"Новое упражнение")+'</h2></div>'+
+    '<p class="modal-sub">'+(editing?"Тренировка: ":"Добавится в тренировку: ")+DAYS[day]+'</p>'+
+    '<div class="field"><label>Название</label><input id="axName" value="'+esc(nm)+'" placeholder="Например: Жим ногами"></div>'+
     '<div class="field-row">'+
-      '<div class="field"><label>Целевые повт.</label><input id="axTarget" inputmode="numeric" value="15"></div>'+
-      '<div class="field"><label>Шаг, кг</label><input id="axStep" inputmode="decimal" value="2,5"></div>'+
+      '<div class="field"><label>Повторы: от</label><input id="axMin" inputmode="numeric" value="'+esc(mn)+'"></div>'+
+      '<div class="field"><label>до</label><input id="axMax" inputmode="numeric" value="'+esc(mx)+'"></div>'+
+      '<div class="field"><label>Шаг, кг</label><input id="axStep" inputmode="decimal" value="'+esc(fmt(st))+'"></div>'+
     '</div>'+
-    '<div class="field"><label>Ссылка на видео (необязательно)</label><input id="axVideo" placeholder="https://youtube.com/..."></div>'+
-    '<button class="modal-add" id="axSave">Добавить</button>'+
+    '<div class="field"><label>Ссылка на видео (необязательно)</label><input id="axVideo" value="'+esc(vid)+'" placeholder="https://youtube.com/..."></div>'+
+    (editing?'<label class="chk"><input type="checkbox" id="axAll"> Применить этот диапазон повторов ко всем упражнениям</label>':'')+
+    '<button class="modal-add" id="axSave">'+(editing?"Сохранить":"Добавить")+'</button>'+
     '<button class="modal-close" id="axCancel">Отмена</button>'+
     '</div></div>';
   var wrap=document.createElement("div"); wrap.innerHTML=h; document.body.appendChild(wrap.firstChild);
@@ -446,13 +456,21 @@ function addExerciseModal(){
   document.getElementById("axSave").onclick=function(){
     var name=(document.getElementById("axName").value||"").trim();
     if(!name){ document.getElementById("axName").focus(); return; }
-    var t=num(document.getElementById("axTarget").value)||15;
-    var st=num(document.getElementById("axStep").value); if(!st||st<=0) st=2.5;
-    var vid=(document.getElementById("axVideo").value||"").trim();
-    var ex={ id:Date.now(), name:name, target:t, min:Math.max(1,t-3), max:t+3, step:st, video:vid||YTsearch(name+" техника") };
-    PROGRAM[day].push(ex); saveProgram(); close(); render();
+    var mn2=num(document.getElementById("axMin").value); if(mn2==null||mn2<1) mn2=1; mn2=Math.round(mn2);
+    var mx2=num(document.getElementById("axMax").value); if(mx2==null||mx2<mn2) mx2=mn2; mx2=Math.round(mx2);
+    var st2=num(document.getElementById("axStep").value); if(!st2||st2<=0) st2=2.5;
+    var vid2=(document.getElementById("axVideo").value||"").trim();
+    if(editing){
+      ex.name=name; ex.min=mn2; ex.max=mx2; ex.target=mx2; ex.step=st2;
+      ex.video=vid2||ex.video||YTsearch(name+" техника");
+      var all=document.getElementById("axAll");
+      if(all&&all.checked){ PROGRAM.forEach(function(list){ list.forEach(function(e){ e.min=mn2; e.max=mx2; e.target=mx2; }); }); }
+    } else {
+      PROGRAM[day].push({ id:Date.now(), name:name, target:mx2, min:mn2, max:mx2, step:st2, video:vid2||YTsearch(name+" техника") });
+    }
+    saveProgram(); close(); render();
   };
-  setTimeout(function(){var n=document.getElementById("axName"); if(n)n.focus();},50);
+  setTimeout(function(){var n=document.getElementById("axName"); if(n){ n.focus(); if(!editing)n.select&&n.select(); }},50);
 }
 function bindProg(){
   var sel=document.getElementById("cexSel");
