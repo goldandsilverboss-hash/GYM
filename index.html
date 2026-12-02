@@ -408,7 +408,7 @@ var root=document.getElementById("root");
 function chrome(){
   var done=Object.keys(STORE).length;
   return '<div class="hdr"><div class="hdr-mark">GYM</div>'+
-    '<div class="hdr-titles"><h1>Силовой дневник</h1><p>Фуллбади · 4 недели · прогрессия весов</p></div>'+
+    '<div class="hdr-titles"><h1>Силовой дневник</h1><p>Фуллбади · 4 недели · прогрессия весов · v7</p></div>'+
     '<div class="hdr-count"><b>'+done+'</b><span>из 12</span></div></div>'+
     '<nav class="tabs"><button data-tab="train" class="'+(tab==="train"?"on":"")+'">Тренировка</button>'+
     '<button data-tab="prog" class="'+(tab==="prog"?"on":"")+'">Прогресс</button></nav>'+
@@ -609,7 +609,20 @@ render();
 
 /* PWA: регистрация service worker для офлайна (без ошибок, если открыт как файл) */
 if("serviceWorker" in navigator && location.protocol.indexOf("http")===0){
-  navigator.serviceWorker.register("sw.js").catch(function(){});
+  var hadController=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange",function(){
+    if(!hadController){hadController=true;return;}
+    if(document.getElementById("gymUpdateNotice"))return;
+    var notice=document.createElement("button");notice.id="gymUpdateNotice";notice.className="restore-btn";
+    notice.textContent="Доступно обновление — открыть новую версию";
+    notice.onclick=function(){location.reload();};document.body.insertBefore(notice,document.body.firstChild);
+  });
+  navigator.serviceWorker.register("sw.js",{updateViaCache:"none"}).then(function(reg){
+    var lastCheck=0;
+    function checkUpdate(){if(document.visibilityState!=="visible"||Date.now()-lastCheck<30000)return;lastCheck=Date.now();reg.update().catch(function(){});}
+    checkUpdate();document.addEventListener("visibilitychange",checkUpdate);
+    window.addEventListener("online",checkUpdate);
+  }).catch(function(){});
 }
 </script>
 </body>
