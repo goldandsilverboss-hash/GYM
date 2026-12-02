@@ -163,6 +163,13 @@ a{color:inherit;}
 .modal-add{width:100%;margin-top:8px;background:var(--ink);color:#fff;border:none;border-radius:12px;
   font-family:'Oswald';font-size:16px;font-weight:600;letter-spacing:.6px;text-transform:uppercase;padding:15px;cursor:pointer;}
 .modal-add:active{background:#413c36;}
+.restore-btn{width:100%;margin:0 0 12px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surf);color:var(--ink);font-size:13px;font-weight:600;cursor:pointer;}
+.restore-modal{max-height:85vh;overflow-y:auto;}
+.restore-day{font-size:15px;margin:18px 0 5px;}
+.restore-row{display:grid;grid-template-columns:minmax(0,1fr) 84px;gap:10px;align-items:center;border-bottom:1px solid var(--line2);padding:10px 0;font-size:13px;}
+.restore-row small{display:block;color:var(--mut);font-size:10px;margin-top:4px;line-height:1.4;}
+.restore-row input{font-size:16px;width:100%;border:1px solid var(--line);background:var(--surf2);padding:10px 7px;border-radius:8px;text-align:right;}
+.base-weight{font-size:12px;color:var(--ink2);margin-bottom:8px;}
 </style>
 </head>
 <body>
@@ -259,9 +266,104 @@ var STORE={}, tab="train", week=1, day=0, draft={}, note="";
 (function load(){ DB.keys("gym:session:").forEach(function(k){ try{ STORE[parseInt(k.split(":").pop(),10)]=JSON.parse(DB.get(k)); }catch(e){} }); })();
 (function loadProgram(){ var raw=DB.get("gym:program"); if(raw){ try{ var p=JSON.parse(raw); if(Array.isArray(p)&&p.length===3) PROGRAM=p; }catch(e){} } })();
 
+/* Восстановление оригинальной программы на устройстве пользователя.
+ * Все числовые веса берутся только из журнала либо вводятся самим пользователем.
+ * Ни одна запись завершённой тренировки или черновика здесь не удаляется. */
+function movementName(name){
+  var n=String(name||'').toLowerCase().replace(/ё/g,'е').replace(/[^а-яa-z0-9]+/g,' ').trim();
+  var aliases={
+    'махи гантелей в стороны средняя дельта':'махи гантелей в стороны',
+    'сгибание на переднюю поверхность бедра':'разгибание ног в тренажере',
+    'разгибания передняя поверхность бедра':'разгибание ног в тренажере',
+    'тяга рычажного тренажера по одной руке':'тяга рычажного тренажера одной рукой',
+    'жим гантелей наклон 30':'жим гантелей на наклонной 30',
+    'разгибания на трицепс канаты':'разгибание на трицепс с канатом',
+    'сгибание штанги на бицепс ez гриф':'сгибание штанги на бицепс'
+  };
+  return aliases[n]||n;
+}
+function lastActualWeight(sets){
+  if(!Array.isArray(sets))return null;
+  for(var i=sets.length-1;i>=0;i--){var raw=sets[i], w=num(raw.w), reps=num(raw.r);if(w!==null&&Number.isFinite(w)&&w>=0&&reps>0)return w;}
+  return null;
+}
+function usedHistoryId(id){
+  return Object.keys(STORE).some(function(k){return STORE[k].sets&&Object.prototype.hasOwnProperty.call(STORE[k].sets,id);})||
+    DB.keys('gym:draft:').some(function(k){try{return Object.prototype.hasOwnProperty.call(JSON.parse(DB.get(k)).draft||{},id);}catch(e){return false;}});
+}
+function actualCandidates(original,dayIndex,matching,current){
+  var out=[];
+  Object.keys(STORE).forEach(function(k){
+    var rec=STORE[k], rday=Number.isInteger(rec.day)?rec.day:Number(k)%3;
+    Object.keys(rec.sets||{}).forEach(function(key){
+      var id=Number(key), named=rec.exercises&&rec.exercises[key], match=matching.find(function(c){return c.ex.id===id;});
+      // An original id absent from the current program may belong to a deleted exercise.
+      // It is shown as a candidate that needs verification, never asserted as confirmed.
+      var legacy=!named&&!match&&id===original.id&&rday===dayIndex&&!current.some(function(c){return c.ex.id===id;});
+      if(named?movementName(named)!==movementName(original.name):!match&&!legacy)return;
+      var w=lastActualWeight(rec.sets[key]);if(w===null)return;
+      out.push({weight:w,ts:Number(rec.ts)||0,order:Number(k),sameDay:rday===dayIndex,kind:named?'named':legacy?'legacy':'current'});
+    });
+  });
+  out.sort(function(a,b){return b.ts-a.ts||b.order-a.order;});
+  return out.find(function(x){return x.sameDay&&x.kind!=='legacy';})||out.find(function(x){return x.kind!=='legacy';})||out[0]||null;
+}
+function restorationPlan(){
+  var current=allEx(), ids=new Set(current.map(function(c){return c.ex.id;})), claimed=new Set();
+  var nextId=Math.max(Date.now(),0,...current.map(function(c){return Number(c.ex.id)||0;}))+1;
+  return DEFAULT_PROGRAM.map(function(list,d){return list.map(function(original){
+    var ex=Object.assign({},original), movement=movementName(original.name);
+    var matching=current.filter(function(c){return movementName(c.ex.name)===movement;});
+    var here=matching.find(function(c){return c.day===d&&c.ex.id===original.id&&!claimed.has(c.ex.id);})||matching.find(function(c){return c.day===d&&!claimed.has(c.ex.id);});
+    if(here)ex.id=here.ex.id;
+    else if(ids.has(ex.id)||claimed.has(ex.id)){
+      while(ids.has(nextId)||claimed.has(nextId)||usedHistoryId(nextId))nextId++;
+      ex.id=nextId++;
+    }
+    claimed.add(ex.id);
+    var last=actualCandidates(original,d,matching,current);
+    var existing=here&&here.ex.baseWeight!=null&&Number.isFinite(Number(here.ex.baseWeight))?Number(here.ex.baseWeight):null;
+    if(existing!==null&&(!last||Number(here.ex.baseWeightTs)>last.ts))return {ex:ex,weight:existing,source:'Ранее указанный рабочий вес'};
+    var source=last?(last.kind==='legacy'?'Старый ID удалённого упражнения — проверьте':last.kind==='current'?'По текущему названию — проверьте':'Последний записанный подход'):'Нет записи — укажите вес вручную';
+    if(last&&last.ts)source+=' · '+new Date(last.ts).toLocaleDateString('ru-RU');
+    if(last&&!last.sameDay)source+=' · другой день';
+    return {ex:ex,weight:last?last.weight:null,source:source};
+  });});
+}
+function parseRestoreWeight(input){var x=input.trim();if(x==='')return null;if(!/^\d+(?:[.,]\d+)?$/.test(x))return NaN;var w=num(x);return Number.isFinite(w)&&w>=0?w:NaN;}
+function applyRestoration(plan,weights){
+  var stamp=Date.now(), next=plan.map(function(list,d){return list.map(function(row,i){return Object.assign({},row.ex,{baseWeight:weights[d][i],baseWeightTs:stamp});});});
+  var history={};DB.keys('gym:').filter(function(k){return k.indexOf('gym:restore-backup:')!==0;}).forEach(function(k){history[k]=DB.get(k);});
+  // Keep a copy of the exact old journal and program on the same device.
+  // Do not use the memory fallback for these two writes: durable storage is required.
+  localStorage.setItem('gym:restore-backup:'+stamp,JSON.stringify({program:PROGRAM,history:history,ts:stamp}));
+  localStorage.setItem('gym:program',JSON.stringify(next));
+  PROGRAM=next;
+  return next;
+}
+function restoreModal(){
+  var plan=restorationPlan();
+  var h='<div class="modal-wrap" id="rw"><div class="modal restore-modal"><div class="modal-head"><h2>Исходная программа</h2></div>'+
+    '<p class="modal-sub">24 упражнения из первой версии от 6 августа. Проверьте веса из журнала: при отсутствии записи оставьте поле пустым. История и черновики сохранятся.</p>';
+  plan.forEach(function(list,d){h+='<h3 class="restore-day">'+DAYS[d]+'</h3>';list.forEach(function(row,i){h+='<label class="restore-row"><span>'+(i+1)+'. '+esc(row.ex.name)+'<small>'+esc(row.source)+'</small></span><input aria-label="'+esc(DAYS[d]+': '+row.ex.name+' — кг')+'" id="restore-'+d+'-'+i+'" inputmode="decimal" placeholder="— кг" value="'+(row.weight===null?'':fmt(row.weight))+'"></label>';});});
+  h+='<button class="modal-add" id="restoreSave">Восстановить программу</button><button class="modal-close" id="restoreCancel">Отмена</button></div></div>';
+  var wrap=document.createElement('div');wrap.innerHTML=h;document.body.appendChild(wrap.firstChild);
+  var close=function(){var m=document.getElementById('rw');if(m)m.remove();};
+  document.getElementById('restoreCancel').onclick=close;
+  document.getElementById('restoreSave').onclick=function(){
+    var weights=[],count=0;for(var d=0;d<plan.length;d++){weights[d]=[];for(var i=0;i<plan[d].length;i++){
+      var field=document.getElementById('restore-'+d+'-'+i), w=parseRestoreWeight(field.value);
+      if(Number.isNaN(w)){field.focus();alert('Введите корректный вес в кг или оставьте поле пустым.');return;}
+      weights[d].push(w);if(w!==null)count++;
+    }}
+    try{applyRestoration(plan,weights);}catch(e){alert('Не удалось сохранить программу в хранилище устройства. Существующая программа не изменена.');return;}
+    close();render();alert('Исходная программа восстановлена. Рабочий вес: '+count+' из 24 позиций. Журнал сохранён.');
+  };
+}
+
 function recFor(exId,order){
   var ex=exById(exId);
-  for(var o=order-1;o>=0;o--){ var s=STORE[o]; if(s&&s.sets&&s.sets[exId]){ var v=verdictFrom(s.sets[exId],ex); if(v)return v; } }
+  for(var o=order-1;o>=0;o--){ var s=STORE[o]; if(s&&s.sets&&s.sets[exId]&&(!ex.baseWeightTs||Number(s.ts)>ex.baseWeightTs)){ var v=verdictFrom(s.sets[exId],ex); if(v)return v; } }
   return null;
 }
 var emptySet=function(){return {w:"",r:"",wa:true};};
@@ -292,12 +394,12 @@ function buildDraft(){
   var order=orderOf(week,day); draft={};
   // 1) незавершённый черновик — чтобы не терять введённое при переключениях
   var dRaw=DB.get(DK(order));
-  if(dRaw){ try{ var d=JSON.parse(dRaw); dayEx().forEach(function(ex){ draft[ex.id]=cp(d.draft&&d.draft[ex.id]); }); note=d.note||""; return; }catch(e){} }
+  if(dRaw){ try{ var d=JSON.parse(dRaw); dayEx().forEach(function(ex){ var existing=d.draft&&d.draft[ex.id]; draft[ex.id]=cp(existing); if(ex.baseWeight!=null&&!existing&&!STORE[order]){draft[ex.id].forEach(function(row){row.w=fmt(ex.baseWeight);});} }); note=d.note||""; return; }catch(e){} }
   // 2) сохранённая тренировка
   var saved=STORE[order];
   if(saved&&saved.sets){ dayEx().forEach(function(ex){ draft[ex.id]=cp(saved.sets[ex.id]); }); note=saved.note||""; return; }
   // 3) рекомендация из прошлой тренировки
-  dayEx().forEach(function(ex){ var r=recFor(ex.id,order), w=r?fmt(r.weight):""; draft[ex.id]=[{w:w,r:"",wa:true},{w:w,r:"",wa:true},{w:w,r:"",wa:true}]; propagate(ex.id); }); note="";
+  dayEx().forEach(function(ex){ var r=recFor(ex.id,order), w=r?fmt(r.weight):ex.baseWeight!=null?fmt(ex.baseWeight):""; draft[ex.id]=[{w:w,r:"",wa:true},{w:w,r:"",wa:true},{w:w,r:"",wa:true}]; propagate(ex.id); }); note="";
 }
 function saveDraft(){ DB.set(DK(orderOf(week,day)), JSON.stringify({draft:draft, note:note})); }
 
@@ -322,13 +424,14 @@ function trainView(){
       DAY_SHORT.map(function(d,i){return '<button data-day="'+i+'" class="'+(i===day?"on":"")+'">'+d+'</button>';}).join('')+
     '</div></div></div>';
   h+='<div class="session-tag">'+DAYS[day]+' · неделя '+week+(STORE[order]?'<em class="saved">сохранено</em>':'<em class="fresh">черновик</em>')+'</div>';
-  h+='<div class="cards">';
+  h+='<button class="restore-btn" id="restoreProgram">Восстановить исходную программу и веса</button><div class="cards">';
   dayEx().forEach(function(ex,idx){
     var r=recFor(ex.id,order);
     h+='<section class="card"><div class="card-top"><div class="ex-no">'+(idx+1)+'</div><div class="ex-head">'+
        '<a class="ex-link" href="'+ex.video+'" target="_blank" rel="noopener noreferrer"><h3>'+esc(ex.name)+'</h3><span class="play">▷</span></a>'+
        '<div class="ex-meta"><span>'+ex.min+'–'+ex.max+' повт.</span><span class="dot">·</span><span>шаг +'+fmt(ex.step)+' кг</span></div>'+
        '</div><button class="ex-edit" data-edit="'+ex.id+'" title="Изменить упражнение">✎</button><button class="ex-del" data-del="'+ex.id+'" title="Удалить упражнение">×</button></div>';
+    if(ex.baseWeight!=null&&!r)h+='<div class="base-weight">Рабочий вес: '+fmt(ex.baseWeight)+' кг</div>';
     if(r){ h+='<div class="rec '+(r.up?"rec-up":"rec-down")+'"><span class="rec-lbl">'+(r.up?"Повысить до":"Снизить до")+'</span>'+
              '<span class="rec-val">'+fmt(r.weight)+' <i>кг</i></span><span class="rec-arrow">'+(r.up?'↑':'↓')+'</span></div>'; }
     h+='<div class="grid-head"><span>Подход</span><span>Вес, кг</span><span>Повт.</span></div>';
@@ -392,6 +495,7 @@ function bindChrome(){
   root.querySelectorAll(".tabs button").forEach(function(b){ b.onclick=function(){ tab=b.getAttribute("data-tab"); render(); }; });
 }
 function bindTrain(){
+  document.getElementById("restoreProgram").onclick=restoreModal;
   document.querySelectorAll(".seg [data-week]").forEach(function(b){ b.onclick=function(){ week=parseInt(b.getAttribute("data-week"),10); render(); }; });
   document.querySelectorAll(".seg [data-day]").forEach(function(b){ b.onclick=function(){ day=parseInt(b.getAttribute("data-day"),10); render(); }; });
   document.querySelectorAll(".set-row input").forEach(function(inp){
@@ -444,6 +548,7 @@ function exerciseModal(exId){
       '<div class="field"><label>до</label><input id="axMax" inputmode="numeric" value="'+esc(mx)+'"></div>'+
       '<div class="field"><label>Шаг, кг</label><input id="axStep" inputmode="decimal" value="'+esc(fmt(st))+'"></div>'+
     '</div>'+
+    '<div class="field"><label>Рабочий вес, кг (если известен)</label><input id="axWeight" inputmode="decimal" value="'+(ex&&ex.baseWeight!=null?fmt(ex.baseWeight):'')+'" placeholder="—"></div>'+
     '<div class="field"><label>Ссылка на видео (необязательно)</label><input id="axVideo" value="'+esc(vid)+'" placeholder="https://youtube.com/..."></div>'+
     (editing?'<label class="chk"><input type="checkbox" id="axAll"> Применить этот диапазон повторов ко всем упражнениям</label>':'')+
     '<button class="modal-add" id="axSave">'+(editing?"Сохранить":"Добавить")+'</button>'+
@@ -460,13 +565,15 @@ function exerciseModal(exId){
     var mx2=num(document.getElementById("axMax").value); if(mx2==null||mx2<mn2) mx2=mn2; mx2=Math.round(mx2);
     var st2=num(document.getElementById("axStep").value); if(!st2||st2<=0) st2=2.5;
     var vid2=(document.getElementById("axVideo").value||"").trim();
+    var wf=document.getElementById("axWeight"), base=parseRestoreWeight(wf.value);if(Number.isNaN(base)){wf.focus();return;}
     if(editing){
+      if(ex.baseWeight!==base){ex.baseWeight=base;ex.baseWeightTs=Date.now();}
       ex.name=name; ex.min=mn2; ex.max=mx2; ex.target=mx2; ex.step=st2;
       ex.video=vid2||ex.video||YTsearch(name+" техника");
       var all=document.getElementById("axAll");
       if(all&&all.checked){ PROGRAM.forEach(function(list){ list.forEach(function(e){ e.min=mn2; e.max=mx2; e.target=mx2; }); }); }
     } else {
-      PROGRAM[day].push({ id:Date.now(), name:name, target:mx2, min:mn2, max:mx2, step:st2, video:vid2||YTsearch(name+" техника") });
+      PROGRAM[day].push({ id:Date.now(), name:name, target:mx2, min:mn2, max:mx2, step:st2, video:vid2||YTsearch(name+" техника"),baseWeight:base,baseWeightTs:Date.now() });
     }
     saveProgram(); close(); render();
   };
@@ -477,9 +584,9 @@ function bindProg(){
   if(sel) sel.onchange=function(){ chartEx=parseInt(sel.value,10); render(); };
 }
 function finish(){
-  var order=orderOf(week,day), existed=!!STORE[order], sets={};
-  dayEx().forEach(function(ex){ sets[ex.id]=(draft[ex.id]||e3()).map(function(x){return {w:x.w,r:x.r,wa:x.wa};}); });
-  var rec={sets:sets,note:note,ts:Date.now(),week:week,day:day};
+  var order=orderOf(week,day), existed=!!STORE[order], sets=Object.assign({},existed?STORE[order].sets:{}), names=Object.assign({},existed?STORE[order].exercises:{});
+  dayEx().forEach(function(ex){ sets[ex.id]=(draft[ex.id]||e3()).map(function(x){return {w:x.w,r:x.r,wa:x.wa};}); names[ex.id]=ex.name; });
+  var rec={sets:sets,exercises:names,note:note,ts:Date.now(),week:week,day:day};
   DB.set(K(order), JSON.stringify(rec)); STORE[order]=rec; DB.del(DK(order));
   var lines=dayEx().map(function(ex,idx){return {ex:ex, no:idx+1, v:verdictFrom(sets[ex.id],ex)};});
   showModal(sessionVolume(sets), lines, existed); render();
